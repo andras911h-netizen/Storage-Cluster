@@ -26,7 +26,7 @@ address and admin password.
 
 **3. Remove key experation.**
 
-- Login to [tailscale admin panel] (https://console.tailscale.com/admin/machines)
+- Log in to the [Tailscale Admin Console](https://console.tailscale.com/admin/machines).
 - Find the device by name
 - Click the three-dot menu (...) next to the device.
 - Select Disable key expiry.
