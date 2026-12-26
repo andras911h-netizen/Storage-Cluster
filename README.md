@@ -6,6 +6,14 @@ Nextcloud on one **head** server, with storage pooled from several other servers
 ## Install
 Use 64-bit Ubuntu or Debian servers. Docker and Tailscale are installed if missing.
 
+**0. swap file OPTIONAL**
+
+    sudo fallocate -l 1G /swapfile
+    sudo chmod 600 /swapfile
+    sudo mkswap /swapfile
+    sudo swapon /swapfile
+    echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+
 **1. On the head server**
 
     curl -fsSL https://raw.githubusercontent.com/andras911h-netizen/Storage-Cluster/main/install.sh | sudo bash -s -- head
@@ -16,18 +24,6 @@ same Tailscale account.
 The head continues by itself once the first storage server joins, then shows the web
 address and admin password.
 
-**3. Overwrite trusted domains**
-
-        cd /opt/storage-cluster
-        sudo docker compose exec -u www-data app php occ config:system:set trusted_domains 10 --value=TAILSCALEIP
-
-**4. swap file optional**
-
-    sudo fallocate -l 1G /swapfile
-    sudo chmod 600 /swapfile
-    sudo mkswap /swapfile
-    sudo swapon /swapfile
-    echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
 
 ## Options
 Put these between `sudo` and `bash`:
