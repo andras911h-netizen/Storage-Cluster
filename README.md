@@ -16,6 +16,11 @@ same Tailscale account.
 The head continues by itself once the first storage server joins, then shows the web
 address and admin password.
 
+**3. Overwrite trusted domains**
+
+        cd /opt/storage-cluster
+        sudo docker compose exec -u www-data app php occ config:system:set trusted_domains 10 --value=TAILSCALEIP
+
 ## Options
 Put these between `sudo` and `bash`:
 
