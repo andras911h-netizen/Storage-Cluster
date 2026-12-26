@@ -31,6 +31,15 @@ services:
     image: mariadb:11.4
     restart: unless-stopped
     command: --transaction-isolation=READ-COMMITTED
+    # The image gives the first start only 30 s, too short for small servers: allow 15 min
+    entrypoint:
+      - bash
+      - -c
+      - |
+        sed 's/{30\.\.0}/{900..0}/' /usr/local/bin/docker-entrypoint.sh > /tmp/entrypoint.sh
+        chmod 755 /tmp/entrypoint.sh
+        exec /tmp/entrypoint.sh "$$@"
+      - db
     environment:
       MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD}
       MARIADB_DATABASE: nextcloud
