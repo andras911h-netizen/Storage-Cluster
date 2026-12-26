@@ -50,14 +50,14 @@ Put these between `sudo` and `bash`:
       sudo cat .env
 
 ## Usuage on PC (Browser)
-- Download [Tailscale] (https://tailscale.com/download) and login to the same tailscale account
+- Download [Tailscale](https://tailscale.com/download) and login to the same tailscale account
 - search for http://TAILSCALEIP:8080
 - Login via admin account provided by the head server
 
 ## Usuage on mobile
 - Download Tailscale from your prefered appstore and login with the same tailscale account
 - Download nextcloud from your prefered appstore
-- add the server on login http://TAILSCALEIP:8080
+- add the server on login "http://TAILSCALEIP:8080"
 - Login via admin account provided by the head server
 
 ## Know this
