@@ -4,7 +4,7 @@
 #   Storage:  run the line that the head prints
 set -euo pipefail
 
-REPO_RAW="${REPO_RAW:-https://raw.githubusercontent.com/andras911h-netizen/Storage-Cluster/main}"
+REPO_RAW="${REPO_RAW:-https://raw.githubusercontent.com/andras911h-netizen/Storage-Cluster/refs/heads/main}"
 APP_DIR="${APP_DIR:-/opt/storage-cluster}"
 GARAGE_ETC="${GARAGE_ETC:-/etc/garage}"
 GARAGE_LIB="${GARAGE_LIB:-/var/lib/garage}"
@@ -14,13 +14,19 @@ say() { printf '\n==> %s\n' "$*"; }
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 # RPC_HOST is set on storage servers, so that all pool changes are made on the head
 RPC_HOST=""
-g() { docker exec garage /garage ${RPC_HOST:+-h "$RPC_HOST"} "$@"; }
+# the image logs every command at info level; only show warnings and errors
+g() { docker exec -e RUST_LOG=garage=warn garage /garage ${RPC_HOST:+-h "$RPC_HOST"} "$@"; }
 
 layout_get() { g json-api GetClusterLayout; }
 layout_version() { layout_get | python3 -c 'import sys,json;print(json.load(sys.stdin)["version"])'; }
 has_role() {
   layout_get | python3 -c 'import sys,json
 sys.exit(0 if any(r["id"]==sys.argv[1] for r in json.load(sys.stdin)["roles"]) else 1)' "$1"
+}
+# Bytes a server currently gives to the pool (0 if it has not joined)
+capacity_of() {
+  layout_get | python3 -c 'import sys,json
+print(next((r.get("capacity") or 0 for r in json.load(sys.stdin)["roles"] if r["id"]==sys.argv[1]),0))' "$1"
 }
 # Cap the bucket at 90% of the pooled capacity so no disk fills up completely
 sync_quota() {
@@ -85,6 +91,27 @@ CFG
   die "Garage did not start. See: docker logs garage"
 }
 
+# ufw and some cloud images block containers from reaching their own host, which
+# Nextcloud must do to reach storage. Allow it now and again after every reboot.
+open_storage_port() {
+  command -v iptables >/dev/null || return 0
+  cat > /etc/systemd/system/storage-cluster-firewall.service <<'UNIT'
+[Unit]
+Description=Let the Nextcloud container reach storage on this host
+After=netfilter-persistent.service ufw.service docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'iptables -C INPUT -p tcp -s 172.16.0.0/12 --dport 3900 -j ACCEPT 2>/dev/null || iptables -I INPUT -p tcp -s 172.16.0.0/12 --dport 3900 -j ACCEPT'
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  systemctl daemon-reload
+  systemctl enable storage-cluster-firewall >/dev/null 2>&1
+  systemctl restart storage-cluster-firewall
+}
+
 setup_head() {
   install_requirements
   if ! docker compose version >/dev/null 2>&1; then
@@ -139,14 +166,13 @@ CFG
   fi
   sync_quota
 
-  # ufw would otherwise stop the Nextcloud container from reaching storage on this host
-  if command -v ufw >/dev/null && [[ "$(ufw status)" == "Status: active"* ]]; then
-    say "Allowing Docker containers to reach the storage port (ufw)"
-    ufw allow from 172.16.0.0/12 to any port 3900 proto tcp >/dev/null
-  fi
+  open_storage_port
 
   say "Starting Nextcloud"
   docker compose up -d
+  if ! docker compose exec -T app curl -s -m 10 -o /dev/null "http://$TS_IP:3900/"; then
+    die "Nextcloud cannot reach storage on port 3900. Check this server's firewall, then run this again"
+  fi
   # shellcheck disable=SC1091
   . ./.env
   # shellcheck disable=SC2153
@@ -155,7 +181,7 @@ CFG
 }
 
 setup_node() {
-  local secret="$1" head_addr="$2" head_id my_id cap free joined=""
+  local secret="$1" head_addr="$2" head_id my_id cap free used current want joined=""
   head_id="${head_addr%@*}"
   install_requirements
   say "Starting storage"
@@ -172,23 +198,29 @@ setup_node() {
   [ -n "$joined" ] || die "Cannot reach the head. Check that both are in the same tailnet and the command was copied whole"
   RPC_HOST="$head_addr"
 
-  if ! has_role "$my_id"; then
-    cap="${CAP_GB:-}"
-    if [ -z "$cap" ]; then
-      free="$(df -B1G --output=avail "$GARAGE_LIB" | tail -n1 | tr -d ' ')"
-      cap=$((free - 3))
-      if [ "$cap" -gt 28 ]; then cap=28; fi
-    fi
-    [ "$cap" -ge 1 ] || die "Not enough free disk space"
-    say "Adding ${cap} GB to the pool"
+  # CAP_GB is in GiB. Default: 35, or less if the disk cannot hold that plus 3 GiB spare
+  cap="${CAP_GB:-}"
+  if [ -z "$cap" ]; then
+    free="$(df -B1 --output=avail "$GARAGE_LIB" | tail -n1 | tr -d ' ')"
+    used="$(du -sB1 "$GARAGE_LIB/data" | cut -f1)"
+    cap=$(((free + used) / 1073741824 - 3))
+    if [ "$cap" -gt 35 ]; then cap=35; fi
+  fi
+  [ "$cap" -ge 1 ] || die "Not enough free disk space"
+  want=$((cap * 1073741824))
+  current="$(capacity_of "$my_id")"
+
+  # New servers join. Joined servers only grow, unless CAP_GB is given
+  if [ "$current" -ne "$want" ] && { [ -n "${CAP_GB:-}" ] || [ "$want" -gt "$current" ]; }; then
+    say "Setting this server to ${cap} GiB"
     # retried because two servers may join at the same moment
     for _ in $(seq 10); do
-      if has_role "$my_id"; then break; fi
+      if [ "$(capacity_of "$my_id")" -eq "$want" ]; then break; fi
       has_role "$head_id" || g layout assign "$head_id" -z dc1 --gateway >/dev/null 2>&1 || true
-      g layout assign "$my_id" -z dc1 -c "${cap}GB" >/dev/null 2>&1 || true
+      g layout assign "$my_id" -z dc1 -c "${cap}GiB" >/dev/null 2>&1 || true
       g layout apply --version "$(($(layout_version) + 1))" >/dev/null 2>&1 || sleep $((RANDOM % 5 + 2))
     done
-    has_role "$my_id" || die "Could not join. Run the same command again"
+    [ "$(capacity_of "$my_id")" -eq "$want" ] || die "Could not update the pool. Run the same command again"
   fi
 
   if g bucket info nextcloud >/dev/null 2>&1; then sync_quota; fi
