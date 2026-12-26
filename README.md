@@ -24,6 +24,13 @@ same Tailscale account.
 The head continues by itself once the first storage server joins, then shows the web
 address and admin password.
 
+**3. Remove key experation.**
+
+- Login to [tailscale admin panel] (https://console.tailscale.com/admin/machines)
+- Find the device by name
+- Click the three-dot menu (...) next to the device.
+- Select Disable key expiry.
+
 
 ## Options
 Put these between `sudo` and `bash`:
@@ -42,8 +49,19 @@ Put these between `sudo` and `bash`:
       sudo docker compose cp app:/var/www/html/config/config.php config.php.bak
       sudo cat .env
 
+## Usuage on PC (Browser)
+- Download [Tailscale] (https://tailscale.com/download) and login to the same tailscale account
+- search for http://TAILSCALEIP:8080
+- Login via admin account provided by the head server
+
+## Usuage on mobile
+- Download Tailscale from your prefered appstore and login with the same tailscale account
+- Download nextcloud from your prefered appstore
+- add the server on login http://TAILSCALEIP:8080
+- Login via admin account provided by the head server
+
 ## Know this
 - **No redundancy.** Losing one storage server's disk will damage most large files.
-  The backup above does not contain the files themselves.
+  The backup above does not contain the files themselves. (RAID0 like)
 - The join line contains the cluster secret. Never commit it to this repo.
 - Plain HTTP is encrypted in transit by Tailscale, although the browser says "not secure".
