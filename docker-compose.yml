@@ -40,6 +40,7 @@ services:
       - db:/var/lib/mysql
     healthcheck:
       test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      start_period: 15m   # slow servers need a long first start
       interval: 10s
       retries: 20
 
