@@ -21,6 +21,14 @@ address and admin password.
         cd /opt/storage-cluster
         sudo docker compose exec -u www-data app php occ config:system:set trusted_domains 10 --value=TAILSCALEIP
 
+**4. swap file optional**
+
+    sudo fallocate -l 1G /swapfile
+    sudo chmod 600 /swapfile
+    sudo mkswap /swapfile
+    sudo swapon /swapfile
+    echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+
 ## Options
 Put these between `sudo` and `bash`:
 
