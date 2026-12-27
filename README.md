@@ -7,7 +7,7 @@ Nextcloud on one **head** server, with storage pooled from several other servers
 > most large files. Keep copies of anything important somewhere else.
 
 ## Install
-You need 64-bit Ubuntu or Debian servers and a Tailscale account. Docker and Tailscale
+You need 64-bit Ubuntu, Debian or Arch Linux servers (Arch support is **EXPERIMENTAL**) and a Tailscale account. Docker and Tailscale
 are installed if missing.
 
 **0. Swap file** (optional, recommended for servers with 1 GB of memory)

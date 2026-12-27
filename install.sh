@@ -9,6 +9,7 @@ APP_DIR="${APP_DIR:-/opt/storage-cluster}"
 GARAGE_ETC="${GARAGE_ETC:-/etc/garage}"
 GARAGE_LIB="${GARAGE_LIB:-/var/lib/garage}"
 GARAGE_IMAGE="dxflrs/garage:v2.6.0"
+MODULES_DIR="${MODULES_DIR:-/usr/lib/modules}"
 
 say() { printf '\n==> %s\n' "$*"; }
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
@@ -35,7 +36,26 @@ sync_quota() {
   g bucket set-quotas nextcloud --max-size "$((total * 9 / 10))" >/dev/null
 }
 
+# Arch Linux: everything comes from pacman, which the vendors' install scripts do not replace
+prepare_arch() {
+  local packages=(docker docker-compose tailscale python openssl)
+  if ! pacman -Q "${packages[@]}" >/dev/null 2>&1; then
+    say "Installing packages (on Arch this also updates the whole system)"
+    # Arch does not support installing new packages without a full upgrade
+    pacman -Syu --needed --noconfirm "${packages[@]}" </dev/null
+  fi
+  # after a kernel update Docker cannot load its modules until a reboot
+  if compgen -G "$MODULES_DIR/*/vmlinuz" >/dev/null && [ ! -d "$MODULES_DIR/$(uname -r)" ]; then
+    die "The kernel was updated. Run 'sudo reboot', then run the same command again"
+  fi
+  systemctl enable --now tailscaled docker
+  if systemctl is-active --quiet nftables; then
+    echo "WARNING: nftables is running and may block the cluster. Allow tailscale0 and Docker in it, or stop it"
+  fi
+}
+
 install_requirements() {
+  if command -v pacman >/dev/null; then prepare_arch; fi
   if ! command -v python3 >/dev/null || ! command -v openssl >/dev/null; then
     if command -v apt-get >/dev/null; then apt-get update -qq && apt-get install -y -qq python3 openssl
     elif command -v dnf >/dev/null; then dnf install -y -q python3 openssl
@@ -103,7 +123,7 @@ open_storage_port() {
   cat > /etc/systemd/system/storage-cluster-firewall.service <<'UNIT'
 [Unit]
 Description=Let the Nextcloud container reach storage on this host
-After=netfilter-persistent.service ufw.service docker.service
+After=netfilter-persistent.service iptables.service ufw.service docker.service
 
 [Service]
 Type=oneshot
