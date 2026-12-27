@@ -62,6 +62,21 @@ The pool stops at 90% of its total size, so that no disk fills up completely.
 
 Deleted files use space until you also remove them from **Deleted files**.
 
+## Public share links (EXPERIMENTAL)
+Lets people without Tailscale open your share links over HTTPS on the head's public IP.
+Login, settings and your own files stay reachable over Tailscale only.
+
+1. In your cloud firewall (on Oracle, the security list), allow incoming TCP ports 80 and 443.
+2. On the head:
+
+       curl -fsSL https://raw.githubusercontent.com/andras911h-netizen/Storage-Cluster/refs/heads/main/install.sh | sudo bash -s -- share
+
+3. Create a share link as usual. Before sending it, replace `http://TAILSCALEIP:8080`
+   with `https://PUBLICIP`.
+
+Give links a password and an expiry date: anyone who has a link can open it.
+To turn public sharing off, run the same command with `unshare`.
+
 ## Manage
 - **Add a server:** run the same join line on it. Run the head command again to see the line.
 - **Resize a server:** run the join line on it again, with `CAP_GB` for a set size.

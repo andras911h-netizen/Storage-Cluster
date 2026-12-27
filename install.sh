@@ -367,6 +367,8 @@ move_in() {
     tar -C "$(volume "$name")" --numeric-owner -xpf "$stage/$name.tar"
   done
   rm -rf "$stage"
+  # public sharing is tied to the old server's address
+  rm -f "$APP_DIR/docker-compose.override.yml" "$APP_DIR/Caddyfile"
 
   cd "$APP_DIR"
   sed -i "s/^TS_IP=.*/TS_IP=$TS_IP/; s/^TS_NAME=.*/TS_NAME=$ts_name/" .env
@@ -399,16 +401,92 @@ move_in() {
   g status
 }
 
+# A web server on the public address that forwards share links and nothing else
+write_caddyfile() {
+  cat > Caddyfile <<'CFG'
+{
+	default_sni __IP__
+}
+https://__IP__ {
+	tls {
+		issuer acme {
+			profile shortlived
+		}
+	}
+	# encoded slashes and ".." could slip past the list below
+	@tricks vars_regexp {http.request.orig_uri} (?i)(%2f|%5c|/(\.|%2e){2}(/|\?|$))
+	@share path_regexp ^/((index\.php/)?s/|public\.php/(dav|webdav)(/|$)|(core|dist)/|(apps|custom_apps)/[^/]+/(css|img|js|l10n|fonts)/|(index\.php/)?apps/theming/|(index\.php/)?apps/files_sharing/publicpreview/|(index\.php/)?apps/text/public/|(index\.php/)?avatar/guest/|(index\.php/)?csrftoken$)
+	route {
+		respond @tricks "Not found" 404
+		reverse_proxy @share app:80
+		respond "Not found" 404
+	}
+}
+CFG
+  sed -i "s/__IP__/$1/g" Caddyfile
+}
+
+setup_share() {
+  [ -s "$APP_DIR/.env" ] || die "Run this on a working head server"
+  cd "$APP_DIR"
+  local ip="${PUBLIC_IP:-}" occ=(docker compose exec -T -u www-data app php occ) ready=""
+  [ -n "$ip" ] || ip="$(curl -4 -fsS -m 10 https://api.ipify.org)" || die "Could not find the public IP. Put PUBLIC_IP=x.x.x.x after sudo"
+  [[ "$ip" =~ ^[0-9]+(\.[0-9]+){3}$ ]] || die "'$ip' is not an IPv4 address"
+  write_caddyfile "$ip"
+  cat > docker-compose.override.yml <<'CFG'
+services:
+  share:
+    image: caddy:2.11
+    restart: unless-stopped
+    ports:
+      - "80:80"    # only used to get the certificate and to redirect to HTTPS
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    depends_on:
+      - app
+
+volumes:
+  caddy_data:
+CFG
+  "${occ[@]}" config:system:set trusted_domains 13 --value="$ip" >/dev/null
+  "${occ[@]}" config:system:set trusted_proxies 0 --value=172.16.0.0/12 >/dev/null
+
+  say "Starting the public share server on $ip"
+  docker compose up -d
+  docker compose restart share >/dev/null
+  say "Waiting for the HTTPS certificate"
+  for _ in $(seq 18); do
+    if curl -sS -m 5 -o /dev/null "https://$ip/" 2>/dev/null; then ready=1; break; fi
+    sleep 5
+  done
+  if [ -z "$ready" ]; then
+    die "No certificate yet. Open TCP ports 80 and 443 in your cloud firewall, then run this again"
+  fi
+  say "Public sharing is on. In a share link, replace http://<tailscale-ip>:8080 with https://$ip"
+}
+
+remove_share() {
+  cd "$APP_DIR"
+  docker compose rm -sf share >/dev/null 2>&1 || true
+  rm -f docker-compose.override.yml Caddyfile
+  docker compose exec -T -u www-data app php occ config:system:delete trusted_domains 13 >/dev/null
+  say "Public sharing is off. Also close ports 80 and 443 in your cloud firewall"
+}
+
 main() {
   [ "$(id -u)" = 0 ] || die "Run with sudo"
   case "${1:-}" in
     head) setup_head ;;
     node) [ $# -eq 3 ] || die "Copy the full node command that the head printed"
           setup_node "$2" "$3" ;;
+    share) setup_share ;;
+    unshare) remove_share ;;
     move-in) move_in ;;
     move-out) [ $# -eq 2 ] || die "Copy the move-out command that the new head printed"
               move_out "$2" ;;
-    *) die "Usage: install.sh head | node <secret> <head-address> | move-in | move-out <new-head>" ;;
+    *) die "Usage: install.sh head | node <secret> <head-address> | share | unshare | move-in | move-out <new-head>" ;;
   esac
 }
 # Keep this on the last line: a half-downloaded script then does nothing
