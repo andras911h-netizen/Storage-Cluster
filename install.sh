@@ -93,6 +93,9 @@ db_engine = "sqlite"
 metadata_auto_snapshot_interval = "6h"
 # a single copy of everything: all space is usable, no redundancy (RAID 0 style)
 replication_factor = 1
+# the head is often tiny: keep upload buffers small and do not spend CPU on compression
+block_ram_buffer_max = "64MiB"
+compression_level = "none"
 rpc_bind_addr = "$TS_IP:3901"
 rpc_public_addr = "$TS_IP:3901"
 rpc_secret = "$secret"
@@ -135,6 +138,44 @@ UNIT
   systemctl daemon-reload
   systemctl enable storage-cluster-firewall >/dev/null 2>&1
   systemctl restart storage-cluster-firewall
+}
+
+# Failed uploads leave hidden pieces in the pool that Nextcloud never shows. Clear them daily
+schedule_cleanup() {
+  cat > /etc/systemd/system/storage-cluster-cleanup.service <<'UNIT'
+[Unit]
+Description=Remove leftovers of failed uploads from the pool
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/env docker exec -e RUST_LOG=garage=warn garage /garage bucket cleanup-incomplete-uploads --older-than 1d nextcloud
+UNIT
+  cat > /etc/systemd/system/storage-cluster-cleanup.timer <<'UNIT'
+[Unit]
+Description=Daily cleanup of failed uploads
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+UNIT
+  systemctl daemon-reload
+  systemctl enable --now storage-cluster-cleanup.timer >/dev/null 2>&1
+}
+
+# Small heads choke on the web page's default of five 100 MiB upload pieces at once
+tune_nextcloud() {
+  local occ=(docker compose exec -T -u www-data app php occ) waited=0
+  say "Waiting for Nextcloud's setup to finish (the first time can take over 20 minutes)"
+  until "${occ[@]}" status 2>/dev/null | grep 'installed: true' >/dev/null; do
+    waited=$((waited + 10))
+    [ "$waited" -lt 2400 ] || die "Nextcloud is still not ready. See: docker compose logs app"
+    sleep 10
+  done
+  "${occ[@]}" config:system:set files.chunked_upload.max_parallel_count --type=integer --value=1 >/dev/null
+  "${occ[@]}" config:system:set files.chunked_upload.max_size --type=integer --value=20971520 >/dev/null
 }
 
 setup_head() {
@@ -198,6 +239,8 @@ CFG
   if ! docker compose exec -T app curl -s -m 10 -o /dev/null "http://$TS_IP:3900/"; then
     die "Nextcloud cannot reach storage on port 3900. Check this server's firewall, then run this again"
   fi
+  tune_nextcloud
+  schedule_cleanup
   # shellcheck disable=SC1091
   . ./.env
   # shellcheck disable=SC2153
@@ -351,6 +394,7 @@ move_in() {
     || die "Nextcloud did not start. See: docker compose logs app"
   # shellcheck disable=SC1091
   . ./.env
+  schedule_cleanup
   say "Moved. Open http://$ts_name:$HTTP_PORT  (or http://$TS_IP:$HTTP_PORT), same login as before"
   g status
 }
