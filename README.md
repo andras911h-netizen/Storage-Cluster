@@ -28,7 +28,7 @@ To see the password again, run on the head:
 
     sudo grep ADMIN_PASSWORD /opt/storage-cluster/.env
 
-The first start can take more than 20 minutes on a small
+The first start can take more than 10 minutes on a small
 server, so let it run.
 
 **3. Disable key expiry** for every server, so none drops off Tailscale later.
