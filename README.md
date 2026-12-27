@@ -10,11 +10,11 @@ Nextcloud on one **head** server, with storage pooled from several other servers
 You need 64-bit Ubuntu, Debian or Arch Linux servers (Arch support is **EXPERIMENTAL**) and a Tailscale account. Docker and Tailscale
 are installed if missing.
 
-**0. Swap file** (optional, recommended for servers with 1 GB of memory)
+**0. Swap file** (optional, recommended for servers with 1 GB of memory)**
 
     sudo fallocate -l 1G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile && echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
 
-**0.1 Stop Oracle Cloud Agent (optional, for Oracle Cloud servers)
+**Stop Oracle Cloud Agent (optional, for Oracle Cloud servers)**
 
 To free up some background resources, you can disable the Oracle Cloud Agent:
 
