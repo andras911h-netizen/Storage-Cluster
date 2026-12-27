@@ -14,6 +14,12 @@ are installed if missing.
 
     sudo fallocate -l 1G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile && echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
 
+**0.1 Stop Oracle Cloud Agent (optional, for Oracle Cloud servers)
+
+To free up some background resources, you can disable the Oracle Cloud Agent:
+
+    sudo snap stop --disable oracle-cloud-agent
+
 **1. On the head server**
 
     curl -fsSL https://raw.githubusercontent.com/andras911h-netizen/Storage-Cluster/refs/heads/main/install.sh | sudo bash -s -- head
