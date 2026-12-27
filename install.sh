@@ -57,7 +57,11 @@ install_requirements() {
 }
 
 start_garage() {
-  local secret="$1"
+  local secret="$1" peers=""
+  # a moved head has a list of its storage servers to reconnect to after every restart
+  if [ -s "$APP_DIR/peers" ]; then
+    peers="bootstrap_peers = [$(sed 's/.*/"&"/' "$APP_DIR/peers" | paste -sd, -)]"
+  fi
   # Lets services bind to the Tailscale IP even if Tailscale starts after Docker at boot
   echo 'net.ipv4.ip_nonlocal_bind=1' > /etc/sysctl.d/99-tailscale-bind.conf
   sysctl -q -p /etc/sysctl.d/99-tailscale-bind.conf
@@ -72,6 +76,7 @@ replication_factor = 1
 rpc_bind_addr = "$TS_IP:3901"
 rpc_public_addr = "$TS_IP:3901"
 rpc_secret = "$secret"
+$peers
 
 [s3_api]
 s3_region = "garage"
@@ -227,13 +232,119 @@ setup_node() {
   say "This server is part of the pool."
 }
 
+ARCHIVE="head-move.tar.gz"
+volume() { docker volume inspect -f '{{.Mountpoint}}' "tailcluster_$1"; }
+
+# Run on the OLD head: stops it, packs everything it holds and sends that to the new head
+move_out() {
+  local target="$1" work="${WORK_DIR:-/root}" stage
+  [ -s "$APP_DIR/.env" ] || die "This is not a working head server"
+  tailscale ping -c 1 --until-direct=false "$target" >/dev/null 2>&1 \
+    || die "Cannot reach '$target' over Tailscale. Nothing was changed"
+  { volume db && volume nextcloud; } >/dev/null || die "Nextcloud's data was not found"
+
+  # the new head needs the storage servers' addresses to reconnect to them
+  g json-api GetClusterStatus | python3 -c 'import sys,json
+nodes=[n for n in json.load(sys.stdin)["nodes"] if (n.get("role") or {}).get("capacity")]
+down=[n.get("hostname") or n["id"][:16] for n in nodes if not n["isUp"]]
+if down: sys.exit("Offline storage servers: "+", ".join(down))
+for n in nodes: print(n["id"]+"@"+n["addr"])' > "$APP_DIR/peers" \
+    || die "All storage servers must be online before moving. Nothing was changed"
+
+  say "Stopping this head"
+  (cd "$APP_DIR" && docker compose down)
+  docker rm -f garage >/dev/null 2>&1 || true
+
+  say "Packing (a few minutes on a small server)"
+  stage="$(mktemp -d "$work/move.XXXXXX")"
+  tar -C "$APP_DIR" -cf "$stage/app.tar" .
+  tar -C "$GARAGE_LIB/meta" -cf "$stage/meta.tar" .
+  tar -C "$(volume db)" --numeric-owner -cf "$stage/db.tar" .
+  tar -C "$(volume nextcloud)" --numeric-owner -cf "$stage/nextcloud.tar" .
+  (umask 077; tar -C "$stage" -cf - . | gzip -1 > "$work/$ARCHIVE")
+  rm -rf "$stage"
+
+  say "Sending to $target"
+  tailscale file cp "$work/$ARCHIVE" "$target:" \
+    || die "Sending failed. To start this head again, run the head command"
+  say "Sent. Leave this head stopped. A copy is kept in $work/$ARCHIVE"
+}
+
+# Run on the NEW head, before move-out: waits for the old head's data, then takes over
+move_in() {
+  local work="${WORK_DIR:-/root}" stage me ts_name name
+  install_requirements
+  if ! docker compose version >/dev/null 2>&1; then
+    apt-get install -y -qq docker-compose-plugin || apt-get install -y -qq docker-compose-v2 \
+      || die "Install the Docker Compose plugin, then run this again"
+  fi
+  if [ -e "$APP_DIR/.env" ] || volume db >/dev/null 2>&1; then
+    die "This server already has a head set up. Use a fresh server"
+  fi
+  ts_name="$(tailscale status --json | python3 -c 'import sys,json;print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')"
+  me="${ts_name%%.*}"
+
+  say "Now run this on the OLD head:"
+  printf '\ncurl -fsSL %s/install.sh | sudo bash -s -- move-out %s\n' "$REPO_RAW" "$me"
+  say "Waiting for its data..."
+  mkdir -p "$work/incoming"
+  until [ -s "$work/incoming/$ARCHIVE" ]; do
+    tailscale file get --wait --conflict=overwrite "$work/incoming/"
+  done
+
+  say "Restoring"
+  stage="$(mktemp -d "$work/move.XXXXXX")"
+  tar -C "$stage" -xzf "$work/incoming/$ARCHIVE"
+  mkdir -p "$APP_DIR" "$GARAGE_LIB/meta"
+  tar -C "$APP_DIR" -xpf "$stage/app.tar"
+  tar -C "$GARAGE_LIB/meta" -xpf "$stage/meta.tar"
+  for name in db nextcloud; do
+    docker volume create --label com.docker.compose.project=tailcluster \
+      --label "com.docker.compose.volume=$name" "tailcluster_$name" >/dev/null
+    tar -C "$(volume "$name")" --numeric-owner -xpf "$stage/$name.tar"
+  done
+  rm -rf "$stage"
+
+  cd "$APP_DIR"
+  sed -i "s/^TS_IP=.*/TS_IP=$TS_IP/; s/^TS_NAME=.*/TS_NAME=$ts_name/" .env
+  curl -fsSL "$REPO_RAW/docker-compose.yml" -o docker-compose.yml
+  # the restored identity lets the storage servers recognise this as their head
+  start_garage "$(cat rpc_secret)"
+  local peer connected
+  say "Reconnecting to the storage servers"
+  while read -r peer <&3; do
+    connected=""
+    for _ in $(seq 10); do
+      if g node connect "$peer" >/dev/null 2>&1; then connected=1; break; fi
+      sleep 3
+    done
+    [ -n "$connected" ] || echo "WARNING: not connected. Later run: sudo docker exec garage /garage node connect $peer"
+  done 3< peers
+  open_storage_port
+  say "Starting Nextcloud"
+  docker compose up -d
+  for _ in $(seq 60); do
+    if docker compose exec -T -u www-data app php occ config:system:set trusted_domains 11 --value="$TS_IP" >/dev/null 2>&1; then break; fi
+    sleep 10
+  done
+  docker compose exec -T -u www-data app php occ config:system:set trusted_domains 12 --value="$ts_name" >/dev/null \
+    || die "Nextcloud did not start. See: docker compose logs app"
+  # shellcheck disable=SC1091
+  . ./.env
+  say "Moved. Open http://$ts_name:$HTTP_PORT  (or http://$TS_IP:$HTTP_PORT), same login as before"
+  g status
+}
+
 main() {
   [ "$(id -u)" = 0 ] || die "Run with sudo"
   case "${1:-}" in
     head) setup_head ;;
     node) [ $# -eq 3 ] || die "Copy the full node command that the head printed"
           setup_node "$2" "$3" ;;
-    *) die "Usage: install.sh head | node <secret> <head-address>" ;;
+    move-in) move_in ;;
+    move-out) [ $# -eq 2 ] || die "Copy the move-out command that the new head printed"
+              move_out "$2" ;;
+    *) die "Usage: install.sh head | node <secret> <head-address> | move-in | move-out <new-head>" ;;
   esac
 }
 # Keep this on the last line: a half-downloaded script then does nothing

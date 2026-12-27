@@ -3,10 +3,14 @@
 Nextcloud on one **head** server, with storage pooled from several other servers
 (using Garage). Reachable over Tailscale only.
 
-## Install
-Use 64-bit Ubuntu or Debian servers. Docker and Tailscale are installed if missing.
+> **No redundancy.** This works like RAID 0: losing one storage server's disk damages
+> most large files. Keep copies of anything important somewhere else.
 
-**0. swap file OPTIONAL**
+## Install
+You need 64-bit Ubuntu or Debian servers and a Tailscale account. Docker and Tailscale
+are installed if missing.
+
+**0. Swap file** (optional, recommended for servers with 1 GB of memory)
 
     sudo fallocate -l 1G /swapfile
     sudo chmod 600 /swapfile
@@ -16,52 +20,107 @@ Use 64-bit Ubuntu or Debian servers. Docker and Tailscale are installed if missi
 
 **1. On the head server**
 
-    curl -fsSL https://raw.githubusercontent.com/andras911h-netizen/Storage-Cluster/main/install.sh | sudo bash -s -- head
+    curl -fsSL https://raw.githubusercontent.com/andras911h-netizen/Storage-Cluster/refs/heads/main/install.sh | sudo bash -s -- head
 
 **2. On each storage server**, paste the line the head prints. If asked, sign in to the
 same Tailscale account.
 
 The head continues by itself once the first storage server joins, then shows the web
-address and admin password.
+address and admin password. The first start can take more than 10 minutes on a small
+server, so let it run.
 
-**3. Remove key experation.**
+**3. Disable key expiry** for every server, so none drops off Tailscale later.
 
-- Log in to the [Tailscale Admin Console](https://console.tailscale.com/admin/machines).
-- Find the device by name
-- Click the three-dot menu (...) next to the device.
-- Select Disable key expiry.
-
+- Log in to the [Tailscale admin console](https://console.tailscale.com/admin/machines).
+- Find the server by name.
+- Click the three-dot menu (...) next to it.
+- Select **Disable key expiry**.
 
 ## Options
 Put these between `sudo` and `bash`:
 
 - `TS_AUTHKEY=tskey-...` signs in to Tailscale without opening a link.
-- `CAP_GB=20` sets the space a storage server gives (default: up to 28, less on a small disk).
+- `CAP_GB=20` sets the space a storage server gives, in GiB. The default is 35, or less
+  if the disk has under 38 GiB free.
 - `HTTP_PORT=9000` changes the web port (head, first install only).
 
-## Later
+The pool stops at 90% of its total size, so that no disk fills up completely.
+
+## Use it
+**PC (browser)**
+- Install [Tailscale](https://tailscale.com/download) and sign in to the same account.
+- Open `http://TAILSCALEIP:8080`, using the head server's Tailscale IP.
+- Log in with the admin account that the head showed.
+
+**Mobile**
+- Install Tailscale from your app store and sign in to the same account.
+- Install the Nextcloud app.
+- Add the server `http://TAILSCALEIP:8080` and log in.
+
+To see the password again, run on the head:
+`sudo grep ADMIN_PASSWORD /opt/storage-cluster/.env`
+
+Deleted files use space until you also remove them from **Deleted files**.
+
+## Manage
 - **Add a server:** run the same join line on it. Run the head command again to see the line.
-- **Check the pool:** `sudo docker exec garage /garage status`
+- **Resize a server:** run the join line on it again, with `CAP_GB` for a set size.
+- **Check the pool** (on the head): `sudo docker exec garage /garage status`
 - **Back up the file index** (on the head, and keep the copies elsewhere):
 
       cd /opt/storage-cluster
       sudo docker compose exec -T db sh -c 'mariadb-dump -unextcloud -p"$MARIADB_PASSWORD" --single-transaction nextcloud' | sudo tee nextcloud-db.sql >/dev/null
       sudo docker compose cp app:/var/www/html/config/config.php config.php.bak
-      sudo cat .env
+      sudo cat .env rpc_secret
 
-## Usuage on PC (Browser)
-- Download [Tailscale](https://tailscale.com/download) and login to the same tailscale account
-- search for http://TAILSCALEIP:8080
-- Login via admin account provided by the head server
+## Move the head to a new server (EXPERIMENTAL)
+> **Experimental.** It has not been tried on real servers. The database and Nextcloud
+> were only simulated in testing. Keep the old server until your files open on the new one.
 
-## Usuage on mobile
-- Download Tailscale from your prefered appstore and login with the same tailscale account
-- Download nextcloud from your prefered appstore
-- add the server on login "http://TAILSCALEIP:8080"
-- Login via admin account provided by the head server
+This moves the database, accounts and settings. Your files stay on the storage servers.
+
+Before you start:
+- The old head works, and every storage server is online.
+- The new server is fresh and on the same Tailscale account. Add swap first if it is small.
+- **Send Files** (Taildrop) is enabled in Tailscale.
+
+**1. On the NEW server.** It prints a command, then waits.
+
+    curl -fsSL https://raw.githubusercontent.com/andras911h-netizen/Storage-Cluster/refs/heads/main/install.sh | sudo bash -s -- move-in
+
+**2. On the OLD head**, paste the printed command. It stops the old head and sends its
+data to the new one.
+
+**3. Open Nextcloud at the new server's address** and check your files.
+
+- **Never run both heads at once.**
+- **To go back:** shut down the new head, then run the head command on the old one.
+  Files added after the move will not show there.
+- **Clean up** once everything works, because these copies contain your passwords:
+  `sudo rm /root/head-move.tar.gz` on the old head and `sudo rm -r /root/incoming` on
+  the new one.
+
+This needs a working old head. It cannot recover a head that has already died.
+
+## Troubleshooting
+Run `docker compose` commands on the head, from `/opt/storage-cluster`.
+
+- **"no configuration file provided":** run `cd /opt/storage-cluster` first.
+- **"Access through untrusted domain":** add the address you typed (no `http://` or port):
+
+      sudo docker compose exec -u www-data app php occ config:system:set trusted_domains 10 --value=ADDRESS
+
+- **Upload fails:** check that every server is healthy, then read the errors:
+
+      sudo docker compose exec -T app sh -c 'grep "\"level\":3" data/nextcloud.log | tail -n 3 | cut -c1-1500'
+
+- **A storage server shows as failed:** check that it is on and connected to Tailscale,
+  then run `sudo docker restart garage` on it.
+- **The very first install fails:** run `sudo docker compose down -v`, then the head
+  command again. **Only on a new install with no files**, because this deletes the
+  database, including every file name.
 
 ## Know this
-- **No redundancy.** Losing one storage server's disk will damage most large files.
-  The backup above does not contain the files themselves. (RAID0 like)
 - The join line contains the cluster secret. Never commit it to this repo.
+- Never change or delete anything in `/var/lib/garage`.
 - Plain HTTP is encrypted in transit by Tailscale, although the browser says "not secure".
