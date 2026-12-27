@@ -176,6 +176,9 @@ tune_nextcloud() {
   done
   "${occ[@]}" config:system:set files.chunked_upload.max_parallel_count --type=integer --value=1 >/dev/null
   "${occ[@]}" config:system:set files.chunked_upload.max_size --type=integer --value=20971520 >/dev/null
+  # the address is new after a head move, so make sure it is trusted
+  "${occ[@]}" config:system:set trusted_domains 11 --value="$TS_IP" >/dev/null
+  "${occ[@]}" config:system:set trusted_domains 12 --value="$(sed -n 's/^TS_NAME=//p' .env)" >/dev/null
 }
 
 setup_head() {
@@ -322,6 +325,8 @@ for n in nodes: print(n["id"]+"@"+n["addr"])' > "$APP_DIR/peers" \
   stage="$(mktemp -d "$work/move.XXXXXX")"
   tar -C "$APP_DIR" -cf "$stage/app.tar" .
   tar -C "$GARAGE_LIB/meta" -cf "$stage/meta.tar" .
+  # Garage will not start without the marker file that it keeps in its data folder
+  tar -C "$GARAGE_LIB/data" -cf "$stage/data.tar" .
   tar -C "$(volume db)" --numeric-owner -cf "$stage/db.tar" .
   tar -C "$(volume nextcloud)" --numeric-owner -cf "$stage/nextcloud.tar" .
   (umask 077; tar -C "$stage" -cf - . | gzip -1 > "$work/$ARCHIVE")
@@ -361,6 +366,8 @@ move_in() {
   mkdir -p "$APP_DIR" "$GARAGE_LIB/meta"
   tar -C "$APP_DIR" -xpf "$stage/app.tar"
   tar -C "$GARAGE_LIB/meta" -xpf "$stage/meta.tar"
+  mkdir -p "$GARAGE_LIB/data"
+  tar -C "$GARAGE_LIB/data" -xpf "$stage/data.tar"
   for name in db nextcloud; do
     docker volume create --label com.docker.compose.project=tailcluster \
       --label "com.docker.compose.volume=$name" "tailcluster_$name" >/dev/null
