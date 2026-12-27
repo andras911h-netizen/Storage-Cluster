@@ -62,7 +62,7 @@ The pool stops at 90% of its total size, so that no disk fills up completely.
 
 Deleted files use space until you also remove them from **Deleted files**.
 
-## Public share links (EXPERIMENTAL)
+## Public share links
 Lets people without Tailscale open your share links over HTTPS on the head's public IP.
 Login, settings and your own files stay reachable over Tailscale only.
 
