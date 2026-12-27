@@ -88,7 +88,7 @@ To turn public sharing off, run the same command with `unshare`.
       sudo docker compose cp app:/var/www/html/config/config.php config.php.bak
       sudo cat .env rpc_secret
 
-## Move the head to a new server (EXPERIMENTAL)
+## Move the head to a new server
 > **Experimental.** It has not been tried on real servers. The database and Nextcloud
 > were only simulated in testing. Keep the old server until your files open on the new one.
 
