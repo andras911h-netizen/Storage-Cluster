@@ -26,7 +26,13 @@ are installed if missing.
 same Tailscale account.
 
 The head continues by itself once the first storage server joins, then shows the web
-address and admin password. The first start can take more than 10 minutes on a small
+address and admin password. 
+
+To see the password again, run on the head:
+
+    sudo grep ADMIN_PASSWORD /opt/storage-cluster/.env
+
+The first start can take more than 20 minutes on a small
 server, so let it run.
 
 **3. Disable key expiry** for every server, so none drops off Tailscale later.
@@ -57,8 +63,6 @@ The pool stops at 90% of its total size, so that no disk fills up completely.
 - Install the Nextcloud app.
 - Add the server `http://TAILSCALEIP:8080` and log in.
 
-To see the password again, run on the head:
-`sudo grep ADMIN_PASSWORD /opt/storage-cluster/.env`
 
 Deleted files use space until you also remove them from **Deleted files**.
 
