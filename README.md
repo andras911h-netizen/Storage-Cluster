@@ -95,8 +95,6 @@ To turn public sharing off, run the same command with `unshare`.
       sudo cat .env rpc_secret
 
 ## Move the head to a new server
-> **Experimental.** It has not been tried on real servers. The database and Nextcloud
-> were only simulated in testing. Keep the old server until your files open on the new one.
 
 This moves the database, accounts and settings. Your files stay on the storage servers.
 
