@@ -272,7 +272,8 @@ setup_node() {
   # CAP_GB is in GiB. Default: 35, or less if the disk cannot hold that plus 3 GiB spare
   cap="${CAP_GB:-}"
   if [ -z "$cap" ]; then
-    free="$(df -B1 --output=avail "$GARAGE_LIB" | tail -n1 | tr -d ' ')"
+    # the Windows script passes FREE_BYTES, because WSL's virtual disk overstates free space
+    free="${FREE_BYTES:-$(df -B1 --output=avail "$GARAGE_LIB" | tail -n1 | tr -d ' ')}"
     used="$(du -sB1 "$GARAGE_LIB/data" | cut -f1)"
     cap=$(((free + used) / 1073741824 - 3))
     if [ "$cap" -gt 35 ]; then cap=35; fi
