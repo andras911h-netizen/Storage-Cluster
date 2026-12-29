@@ -62,8 +62,8 @@ prints the full command. From a Linux head, copy the end of its line, starting a
 - The PC must stay on, awake and **signed in**.
 - A storage server gives 35 GiB, or less to keep 10 GiB free on the Windows drive. To set a
   size, run `$env:CAP_GB=20` first.
-- A Windows head keeps its files in `.storage-cluster` in your user folder. The sections
-  below about managing, sharing and moving the head are written for Linux.
+- A Windows head keeps its files in `.storage-cluster` in your user folder. The commands
+  below are mostly written for a Linux head.
 
 ## Options
 Put these between `sudo` and `bash`:
@@ -141,6 +141,46 @@ data to the new one.
   the new one.
 
 This needs a working old head. It cannot recover a head that has already died.
+
+### From Linux to Windows
+The same move, with a Windows PC as the new head. It was tested only with simulated Windows,
+Docker and database, so keep the old server.
+
+1. On the PC, install Tailscale and Docker Desktop (see the Windows section). Then, in
+   **PowerShell as administrator**:
+
+       iwr -UseBasicParsing https://raw.githubusercontent.com/andras911h-netizen/Storage-Cluster/refs/heads/main/install-windows.ps1 -OutFile install-windows.ps1
+       powershell -ExecutionPolicy Bypass -File .\install-windows.ps1 move-in
+
+2. Paste the printed command on the **old Linux head**.
+3. Open Nextcloud at the PC's Tailscale address, with the same login.
+
+Never run both heads at once. To go back, run `docker rm -f garage` on the PC and
+`docker compose down` in `.storage-cluster`, then run the head command on the old server.
+Once all works, delete `.storage-cluster\incoming`, which holds your passwords.
+
+## Replace a storage server
+Use this to move storage to another machine, for example from Linux to Windows. The new
+server needs room for the old one's files.
+
+1. Add the new server with the join line, and keep the old one on.
+2. On the head, find the old server's ID, remove it, and look up the command that applies
+   the change. On a Windows head, leave out `sudo`.
+
+       sudo docker exec garage /garage status
+       sudo docker exec garage /garage layout remove <OLD-ID>
+       sudo docker exec garage /garage layout show
+
+3. Run the `layout apply --version ...` command that `layout show` prints, again after
+   `sudo docker exec garage /garage`.
+4. **Wait.** Copying starts after about 10 minutes. Check with
+   `sudo docker exec garage /garage stats -a` until every server **except the old one** shows
+   `resync queue length: 0` and `blocks with resync errors: 0`.
+5. Only then switch the old server off, and run the head command again to update the pool's
+   size limit.
+
+**Do not switch the old server off early.** `status` shows it as removed long before its
+files have been copied, and they would be lost.
 
 ## Troubleshooting
 Run `docker compose` commands on the head, from `/opt/storage-cluster`.

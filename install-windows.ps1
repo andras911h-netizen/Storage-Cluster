@@ -49,6 +49,13 @@ function Test-Requirements {
 }
 
 function Start-Garage($Secret, $Extra) {
+    # a moved head keeps a list of its storage servers, to reconnect after every restart
+    $peers = ''
+    $peersFile = Join-Path $Dir 'peers'
+    if (Test-Path $peersFile) {
+        $quoted = @(Get-Content $peersFile | Where-Object { $_ } | ForEach-Object { '"' + $_ + '"' })
+        if ($quoted.Count) { $peers = "bootstrap_peers = [$($quoted -join ',')]" }
+    }
     $config = Join-Path $Dir 'garage.toml'
     Write-Lines $config @(
         'metadata_dir = "/var/lib/garage/meta"',
@@ -61,6 +68,7 @@ function Start-Garage($Secret, $Extra) {
         'rpc_bind_addr = "0.0.0.0:3901"',
         "rpc_public_addr = `"$($script:Ip):3901`"",
         "rpc_secret = `"$Secret`"",
+        $peers,
         '[s3_api]',
         's3_region = "garage"',
         'api_bind_addr = "0.0.0.0:3900"')
@@ -133,6 +141,15 @@ function Initialize-Head {
     $headAddress = "$(Garage node id -q)".Trim()
     $headId = $headAddress.Split('@')[0]
     if (-not (Test-Role $headId)) { Garage layout assign $headId -z dc1 --gateway | Out-Null }
+    if (Test-Path (Join-Path $Dir 'peers')) {
+        foreach ($peer in @(Get-Content (Join-Path $Dir 'peers') | Where-Object { $_ })) {
+            foreach ($try in 1..10) {
+                Garage node connect $peer *> $null
+                if ($LASTEXITCODE -eq 0) { break }
+                Start-Sleep -Seconds 3
+            }
+        }
+    }
 
     Say 'Run ONE of these on EACH storage server (keep them private, they contain the cluster secret):'
     Write-Host "`nLinux:`ncurl -fsSL $Repo/install.sh | sudo bash -s -- node $secret $headAddress"
@@ -192,6 +209,10 @@ function Initialize-Head {
     }
     if (-not $ready) { Die "Nextcloud is still not ready. In $Dir run: docker compose logs app" }
 
+    # a moved head has a new address, which Nextcloud must trust
+    docker.exe compose exec -T -u www-data app php occ config:system:set trusted_domains 11 "--value=$($settings['TS_IP'])" | Out-Null
+    docker.exe compose exec -T -u www-data app php occ config:system:set trusted_domains 12 "--value=$($settings['TS_NAME'])" | Out-Null
+
     # failed uploads leave hidden pieces in the pool, so clear them daily
     $action = New-ScheduledTaskAction -Execute 'docker.exe' -Argument 'exec garage /garage bucket cleanup-incomplete-uploads --older-than 1d nextcloud'
     $trigger = New-ScheduledTaskTrigger -Daily -At '03:00'
@@ -202,13 +223,66 @@ function Initialize-Head {
     Write-Host "Login: admin / $($settings['ADMIN_PASSWORD'])"
 }
 
+# Takes over from a Linux head: receives what "move-out" sends, restores it and starts
+function Move-In {
+    if (Test-Path (Join-Path $Dir '.env')) { Die 'This PC already has a head set up' }
+    docker.exe volume inspect tailcluster_db *> $null
+    if ($LASTEXITCODE -eq 0) { Die 'Docker already holds Nextcloud data from an earlier head on this PC' }
+    $fullName = ((tailscale.exe status --json) -join "`n" | ConvertFrom-Json).Self.DNSName.TrimEnd('.')
+    $work = Join-Path $Dir 'incoming'
+    New-Item -ItemType Directory -Force $work | Out-Null
+    $archive = Join-Path $work 'head-move.tar.gz'
+    $downloaded = Join-Path $env:USERPROFILE 'Downloads/head-move.tar.gz'
+    if (Test-Path $downloaded) { Die "Rename or delete the old file $downloaded first" }
+
+    Say 'Now run this on the OLD Linux head:'
+    Write-Host "`ncurl -fsSL $Repo/install.sh | sudo bash -s -- move-out $($fullName.Split('.')[0])"
+    Say 'Waiting for its data...'
+    while ($true) {
+        tailscale.exe file get $work *> $null
+        # the Tailscale app may save it to Downloads by itself
+        if (Test-Path $downloaded) { Move-Item $downloaded $archive -Force -ErrorAction SilentlyContinue }
+        if (Test-Path $archive) {
+            tar.exe -tzf $archive *> $null
+            if ($LASTEXITCODE -eq 0) { break }
+        }
+        Start-Sleep -Seconds 5
+    }
+
+    Say 'Restoring'
+    $stage = Join-Path $work 'stage'
+    New-Item -ItemType Directory -Force $stage | Out-Null
+    tar.exe -xzf $archive -C $stage
+    if (-not (Test-Path (Join-Path $stage 'data.tar'))) { Die 'The old head used an outdated installer. Update it and move again' }
+    foreach ($item in @(@('meta.tar', 'garage_meta'), @('data.tar', 'garage_data'), @('db.tar', 'tailcluster_db'), @('nextcloud.tar', 'tailcluster_nextcloud'))) {
+        $file, $volume = $item
+        if ($volume -like 'tailcluster_*') {
+            docker.exe volume create --label com.docker.compose.project=tailcluster --label "com.docker.compose.volume=$($volume.Split('_')[1])" $volume | Out-Null
+        } else {
+            docker.exe volume create $volume | Out-Null
+        }
+        # unpacked inside Linux, so that file owners survive
+        docker.exe run --rm -v "${stage}:/stage:ro" -v "${volume}:/restore" --entrypoint tar mariadb:11.4 --numeric-owner -C /restore -xpf "/stage/$file"
+        if ($LASTEXITCODE -ne 0) { Die "Could not restore $file. The old head still has everything" }
+    }
+    # settings last: their presence marks this head as set up
+    tar.exe -xf (Join-Path $stage 'app.tar') -C $Dir
+    Remove-Item (Join-Path $Dir 'docker-compose.override.yml'), (Join-Path $Dir 'Caddyfile') -ErrorAction SilentlyContinue
+    $envFile = Join-Path $Dir '.env'
+    $lines = @(Get-Content $envFile | ForEach-Object { $_ -replace '^TS_IP=.*', "TS_IP=$($script:Ip)" -replace '^TS_NAME=.*', "TS_NAME=$fullName" })
+    Write-Lines $envFile $lines
+    Remove-Item $stage -Recurse -Force
+    Initialize-Head
+}
+
 switch ($Arguments[0]) {
     'head' { Test-Requirements; Initialize-Head }
+    'move-in' { Test-Requirements; Move-In }
     'node' {
         if ($Arguments.Count -ne 3) { Die 'Use: node <secret> <head-address>, copied from the line the head printed' }
         Test-Requirements
         Join-Pool $Arguments[1] $Arguments[2]
     }
-    default { Die 'Use: head | node <secret> <head-address>. Sharing and head moving are Linux only' }
+    default { Die 'Use: head | node <secret> <head-address> | move-in. Sharing and move-out are Linux only' }
 }
 Write-Host "`nKeep this PC on, awake and signed in. In Docker Desktop's settings, turn on starting at sign-in."
