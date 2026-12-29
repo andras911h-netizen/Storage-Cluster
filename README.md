@@ -45,23 +45,25 @@ server, so let it run.
 - Select **Disable key expiry**.
 
 ## Windows (EXPERIMENTAL)
-For Windows 11 or an up-to-date Windows 10, with virtualization enabled. The script sets up
-WSL (Windows' built-in Linux) and runs the normal installer inside it, so Windows and Linux
-servers can share one cluster.
+Windows servers use **Docker Desktop** and the Tailscale already on the PC, and can share a
+cluster with Linux servers.
 
-Open **PowerShell as administrator** and run:
+1. Install [Tailscale](https://tailscale.com/download) and sign in.
+2. Install Docker Desktop (`winget install Docker.DockerDesktop`), restart, and open it once.
+   In its settings, turn on starting when you sign in.
+3. Open **PowerShell as administrator** and run:
 
-    iwr -UseBasicParsing https://raw.githubusercontent.com/andras911h-netizen/Storage-Cluster/refs/heads/main/install-windows.ps1 -OutFile install-windows.ps1
-    powershell -ExecutionPolicy Bypass -File .\install-windows.ps1 head
+       iwr -UseBasicParsing https://raw.githubusercontent.com/andras911h-netizen/Storage-Cluster/refs/heads/main/install-windows.ps1 -OutFile install-windows.ps1
+       powershell -ExecutionPolicy Bypass -File .\install-windows.ps1 head
 
-For a **storage server**, replace `head` with the end of the line the head printed, starting
-at `node`:
+For a **storage server**, replace `head` with `node <secret> <head-address>`. A Windows head
+prints the full command. From a Linux head, copy the end of its line, starting at `node`.
 
-    powershell -ExecutionPolicy Bypass -File .\install-windows.ps1 node <secret> <head-address>
-
-- The PC must stay on, awake and **signed in**. After a restart, sign in once.
-- A storage server gives 35 GiB if its Windows drive has at least 45 GiB free, or less if not.
-- Public share links are not supported on Windows.
+- The PC must stay on, awake and **signed in**.
+- A storage server gives 35 GiB, or less to keep 10 GiB free on the Windows drive. To set a
+  size, run `$env:CAP_GB=20` first.
+- A Windows head keeps its files in `.storage-cluster` in your user folder. The sections
+  below about managing, sharing and moving the head are written for Linux.
 
 ## Options
 Put these between `sudo` and `bash`:
